@@ -30,8 +30,8 @@ them into a Postgres read model the frontend can query.
 | Endpoint | Description |
 |---|---|
 | `GET /` | service descriptor listing every endpoint |
-| `GET /healthz` | liveness — process up and database reachable |
-| `GET /readyz` | readiness — database reachable *and* the indexer has synced recently (`503` with a `reason` otherwise) |
+| `GET /healthz` | liveness — the process is up and serving HTTP. Checks no dependencies, so a database outage does not trigger a pointless restart; use `/readyz` for that |
+| `GET /readyz` | readiness — database reachable *and* the indexer has polled recently and is near the chain tip (`503` with a `reason` otherwise) |
 | `GET /api/institutions?limit=&cursor=` | registered institutions, keyset-paginated on `(registered_at, address)` |
 | `GET /api/institutions/{address}` | one institution |
 | `GET /api/institutions/{address}/stats` | per-institution grant & term totals (grants_total, terms_released, terms_refunded, total_released, dispute_rate — a share of *attested* terms, since an unattested term has no recorded state to dispute) |
@@ -62,6 +62,13 @@ the API stays fast as the index grows:
   for institutions; `grant_id DESC` for grants; `ledger DESC, seen_at DESC` for
   activity), and the cursor encodes the last row's sort keys, so pages never
   skip or duplicate rows as the underlying data changes.
+
+### Compression
+
+`GET /api/*` responses of 1 KiB or more are gzipped when the request sends
+`Accept-Encoding: gzip`. The `ETag` of a compressed response is weak (`W/"…"`);
+send it back in `If-None-Match` as usual to get a `304`. The SSE stream is never
+compressed.
 
 ## Verify in 3 minutes
 
@@ -108,6 +115,20 @@ TUITION_LIVE=1 REGISTRY_CONTRACT=… ESCROW_CONTRACT=… START_LEDGER=… \
   go test ./internal/indexer/ -run TestLiveIngestion   # full pipeline vs testnet
 ```
 
+Lint, using the same [.golangci.yml](.golangci.yml) as the `Lint` CI job (needs
+[golangci-lint v2](https://golangci-lint.run/docs/welcome/install/)):
+
+```bash
+make lint
+```
+
+Fuzz the pagination cursor decoders (no database needed; the seed corpus also
+runs as part of `go test`):
+
+```bash
+make fuzz
+```
+
 ## Reconciliation
 
 The indexer builds its view from events alone, which is correct only if it sees
@@ -142,7 +163,9 @@ tip; set below the first tracked event to backfill), `POLL_SECONDS`, `PORT`,
 also carry an `ETag` so conditional requests get `304`; `/healthz` and
 `/api/indexer` are always `no-store`), `READINESS_MAX_STALE_SECONDS` (how long
 the indexer may go without advancing before `/readyz` reports not-ready,
-default 120), `DB_CONNECT_MAX_WAIT_SECONDS` (how long to retry the initial
+default 120), `READINESS_MAX_LAG_LEDGERS` (how many ledgers it may trail the
+chain tip before `/readyz` reports not-ready, default 120, 0 to disable),
+`DB_CONNECT_MAX_WAIT_SECONDS` (how long to retry the initial
 database connection on boot before exiting, so a database that is still waking
 or was just recreated does not crash-loop the service; default 60, 0 to fail
 fast).
